@@ -41,6 +41,22 @@ You import and cull in Lightroom Classic as usual. Retoucan reads your flags, st
 
 There's also a global shortcut to edit the photos selected in Lightroom: Control+Option+Command+E on macOS, Control+Alt+Shift+E on Windows.
 
+## LightCraft
+
+Retoucan also edits in [LightCraft](https://github.com/storytold/lightcraft), the open-source Lightroom alternative. Pick **Setup → Connect → LightCraft**, or run `retoucan host lightcraft`.
+
+- **No plugin.** Start LightCraft with `--control 7980` (or set `LIGHTCRAFT_CONTROL_PORT=7980`). Retoucan reads the selection and applies edits in the open window over that loopback channel.
+- **Headless too.** When the app isn't running, Retoucan drives `lightcraft-cli mcp --library <folder>` instead (found on PATH or in the install folder, or set it in Setup). This is also how it trains from a library that isn't open.
+- **Learns from LightCraft or Lightroom.** Train a style from a LightCraft library folder or a `.lrcat` catalog; both work with either app.
+- **Same edits.** Exposure, tone and white balance in your style; the look is imported into LightCraft's presets the first time it's used and applied at the strength you set; subject, background and sky masks use LightCraft's own selections; skin, teeth and eyes use its optional SAM 3 model (described masks). Edited photos get the `Retoucan` keyword, the test batch goes in an album, and undo restores each photo's settings from before Retoucan (masks you added by hand stay).
+
+```
+retoucan host lightcraft [--port 7980] [--cli /path/to/lightcraft-cli] [--library /path/to/library]
+retoucan train ~/Pictures/LightCraft\ Library "Weddings"
+retoucan edit <photos>          # or edit-selection: what's selected in LightCraft
+retoucan host lightroom         # back to Lightroom Classic
+```
+
 ## Install
 
 1. Download the installer for your computer from the [latest release](https://github.com/joemalott/retoucan/releases/latest): `aarch64.dmg` for Apple Silicon Macs, `x64.dmg` for Intel Macs, `x64-setup.exe` for Windows.
@@ -68,11 +84,12 @@ Retoucan uses the presets and looks already installed in your Lightroom, reading
 The `retoucan` binary also runs from a terminal, which is handy for scripting:
 
 ```
-retoucan train <catalog.lrcat>     # learn a style from an edited catalog
+retoucan train <catalog.lrcat|library>  # learn a style from an edited catalog or LightCraft library
 retoucan edit <photos>             # edit photos through the Lightroom plugin
 retoucan undo|cleanup|check <photos>
 retoucan looks                     # list available looks
-retoucan doctor                    # check the Lightroom connection and plugin
+retoucan doctor                    # check the Lightroom (or LightCraft) connection
+retoucan host lightroom|lightcraft # choose the app Retoucan edits in
 ```
 
 ## Building from source

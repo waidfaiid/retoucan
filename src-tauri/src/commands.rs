@@ -75,6 +75,9 @@ pub fn lightroom_state() -> LightroomState {
 
 #[tauri::command]
 pub fn install_plugin() -> Res<String> {
+    if engine::load_config().host == engine::Host::LightCraft {
+        return Err("LightCraft needs no plugin: Retoucan talks to it directly.".into());
+    }
     engine::install_plugin().map(|p| p.to_string_lossy().into()).map_err(err)
 }
 
@@ -173,11 +176,16 @@ pub async fn edit_selection() -> Res<JobStatus> {
 /// the global shortcut.
 pub fn edit_selection_blocking() -> Res<JobStatus> {
     let lr = engine::lightroom_state();
+    let lightcraft = lr.host == engine::Host::LightCraft;
     if !lr.connected {
-        return Err("Lightroom isn't connected. Open Lightroom Classic with the Retoucan plugin installed.".into());
+        return Err(if lightcraft {
+            "LightCraft isn't connected. Start LightCraft with --control 7980 (or the port set in Setup).".into()
+        } else {
+            "Lightroom isn't connected. Open Lightroom Classic with the Retoucan plugin installed.".into()
+        });
     }
     if lr.selected.is_empty() {
-        return Err("Select some photos in Lightroom first.".into());
+        return Err(format!("Select some photos in {} first.", if lightcraft { "LightCraft" } else { "Lightroom" }));
     }
     let paths: Vec<PathBuf> = lr.selected.iter().map(PathBuf::from).collect();
     engine::edit(&paths, &EditOptions::default()).map(|(j, _)| j).map_err(err)
@@ -222,7 +230,7 @@ pub async fn catalog_photos(catalog: Option<String>) -> Res<CatalogPhotos> {
     tauri::async_runtime::spawn_blocking(move || {
         let catalog = catalog
             .or(engine::lightroom_state().catalog)
-            .ok_or("Open your catalog in Lightroom Classic first.")?;
+            .ok_or("Open your catalog in Lightroom Classic (or your library in LightCraft) first.")?;
         let mut photos: Vec<CatalogPhoto> = catalog::photos(std::path::Path::new(&catalog))
             .map_err(err)?
             .into_iter()

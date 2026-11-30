@@ -1,8 +1,43 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { api, type LightroomState } from '$lib/api';
+	import { open } from '@tauri-apps/plugin-dialog';
+	import { api, type Config, type Host, type LightroomState } from '$lib/api';
 
-	let { lr }: { lr: LightroomState } = $props();
+	let {
+		lr,
+		config,
+		save
+	}: { lr: LightroomState; config: Config; save: (c: Config) => Promise<void> } = $props();
+
+	let host = $derived<Host>(config.host ?? 'lightroom');
+	let lc = $derived(config.lightcraft ?? { port: 7980, cli: null, library: null });
+	let portText = $state('');
+	$effect(() => {
+		portText = String(lc.port);
+	});
+
+	async function setHost(h: Host) {
+		await save({ ...config, host: h, lightcraft: lc });
+	}
+
+	async function setLc(patch: Partial<typeof lc>) {
+		await save({ ...config, host, lightcraft: { ...lc, ...patch } });
+	}
+
+	async function savePort() {
+		const n = parseInt(portText, 10);
+		if (n > 0 && n < 65536 && n !== lc.port) await setLc({ port: n });
+	}
+
+	async function chooseCli() {
+		const f = await open({ title: 'Choose lightcraft-cli' });
+		if (typeof f === 'string') await setLc({ cli: f });
+	}
+
+	async function chooseLibrary() {
+		const f = await open({ title: 'Choose a LightCraft library folder', directory: true });
+		if (typeof f === 'string') await setLc({ library: f });
+	}
 
 	let exe = $state('');
 	let installing = $state(false);
@@ -39,8 +74,67 @@
 <div class="page">
 	<header>
 		<h2>Connect</h2>
+		<p class="muted">Retoucan edits in Lightroom Classic or in LightCraft. Pick the app you work in.</p>
 	</header>
 
+	<div class="hosts" role="radiogroup" aria-label="Editing app">
+		<button class="host" class:active={host === 'lightroom'} role="radio" aria-checked={host === 'lightroom'} onclick={() => setHost('lightroom')}>
+			<b>Lightroom Classic</b>
+			<span class="muted small">Through the Retoucan plugin</span>
+		</button>
+		<button class="host" class:active={host === 'lightcraft'} role="radio" aria-checked={host === 'lightcraft'} onclick={() => setHost('lightcraft')}>
+			<b>LightCraft</b>
+			<span class="muted small">Open-source, no plugin needed</span>
+		</button>
+	</div>
+
+	{#if host === 'lightcraft'}
+		<div class="card">
+			<div class="head">
+				<div>
+					<h3>LightCraft</h3>
+					<p class="muted">
+						Retoucan talks to LightCraft directly: edits, looks, AI masks, the <b>Retoucan</b> keyword and albums land in
+						your library as ordinary LightCraft settings, and every one stays editable. Start LightCraft with
+						<span class="mono">--control {lc.port}</span> (or set <span class="mono">LIGHTCRAFT_CONTROL_PORT={lc.port}</span>)
+						so Retoucan can see what you've selected.
+					</p>
+				</div>
+				<span class="pill">
+					<span class="dot" class:on={lr.connected} class:warn={!lr.connected && lr.plugin_installed}></span>
+					{lr.connected ? 'Connected' : lr.plugin_installed ? 'App closed, headless ready' : 'Not running'}
+				</span>
+			</div>
+			<div class="fields">
+				<label>
+					<span class="label">Control port</span>
+					<input type="text" inputmode="numeric" bind:value={portText} onblur={savePort} />
+				</label>
+				<label>
+					<span class="label">lightcraft-cli (for training and editing while the app is closed)</span>
+					<div class="pick">
+						<span class="mono small">{lr.cli ?? 'Not found'}</span>
+						<button class="btn small" onclick={chooseCli}>Choose…</button>
+					</div>
+				</label>
+				<label>
+					<span class="label">Library when the app is closed</span>
+					<div class="pick">
+						<span class="mono small">{lc.library ?? 'LightCraft’s default library'}</span>
+						<button class="btn small" onclick={chooseLibrary}>Choose…</button>
+						{#if lc.library}<button class="btn small" onclick={() => setLc({ library: null })}>Default</button>{/if}
+					</div>
+				</label>
+			</div>
+			{#if lr.connected && lr.catalog}
+				<p class="muted small">Library: <span class="mono">{lr.catalog}</span></p>
+			{/if}
+			<p class="muted small">
+				Skin, teeth and eye retouches use LightCraft's optional SAM 3 model (Masking ▸ Object offers the download).
+				Lightroom presets you pick as a look are imported into LightCraft the first time they're used.
+			</p>
+		</div>
+	{:else}
 	<div class="card">
 		<div class="head">
 			<div>
@@ -71,6 +165,7 @@
 			In Lightroom you'll also find <b>Library › Plug-in Extras › Edit Selected Photos with Retoucan</b>.
 		</p>
 	</div>
+	{/if}
 
 	<div class="card">
 		<h3>AI assistants (MCP)</h3>
@@ -153,5 +248,46 @@
 	}
 	.small {
 		font-size: 13px;
+	}
+	.hosts {
+		display: grid;
+		grid-template-columns: 1fr 1fr;
+		gap: 12px;
+	}
+	.host {
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+		align-items: flex-start;
+		text-align: left;
+		padding: 14px 16px;
+		border-radius: 12px;
+		border: 1px solid var(--line);
+		background: var(--well);
+		color: inherit;
+		cursor: pointer;
+	}
+	.host.active {
+		border-color: var(--leaf);
+		box-shadow: 0 0 0 1px var(--leaf) inset;
+	}
+	.fields {
+		display: flex;
+		flex-direction: column;
+		gap: 12px;
+	}
+	.fields label {
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+	}
+	.fields input {
+		max-width: 120px;
+	}
+	.pick {
+		display: flex;
+		gap: 10px;
+		align-items: center;
+		flex-wrap: wrap;
 	}
 </style>

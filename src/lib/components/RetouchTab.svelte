@@ -13,6 +13,7 @@
 		{ id: 'sky', label: 'Deepen sky', text: 'Brings back highlight detail and color in skies.' }
 	];
 
+	let lightcraft = $derived(config.host === 'lightcraft');
 	let style = $derived(styles.find((s) => s.id === config.style) ?? styles[0]);
 
 	function toggle(id: string) {
@@ -25,8 +26,13 @@
 	<header>
 		<h2>Retouch</h2>
 		<p class="muted">
-			Lightroom finds faces, teeth, eyes, skies and subjects with its own AI masks. Retoucan adds the masks; you can tweak
-			or delete any of them in Lightroom's Masking panel.
+			{#if lightcraft}
+				LightCraft selects subjects, skies and backgrounds itself, and finds skin, teeth and eyes with its optional SAM 3
+				model. Retoucan adds the masks; you can tweak or delete any of them in LightCraft's Masking panel.
+			{:else}
+				Lightroom finds faces, teeth, eyes, skies and subjects with its own AI masks. Retoucan adds the masks; you can tweak
+				or delete any of them in Lightroom's Masking panel.
+			{/if}
 		</p>
 	</header>
 	<div class="grid">
@@ -46,7 +52,7 @@
 		{/each}
 	</div>
 	<p class="muted small">
-		Changes to retouch amounts reach Lightroom the next time it starts.
+		{lightcraft ? 'Changes apply to the next photos you edit.' : 'Changes to retouch amounts reach Lightroom the next time it starts.'}
 	</p>
 </div>
 

@@ -8,10 +8,10 @@
 	import StylesTab from '$lib/components/StylesTab.svelte';
 	import ConnectTab from '$lib/components/ConnectTab.svelte';
 	import { listen } from '@tauri-apps/api/event';
-	import { api, type Config, type LightroomState, type ShortcutResult, type StyleSummary } from '$lib/api';
+	import { api, appName, type Config, type LightroomState, type ShortcutResult, type StyleSummary } from '$lib/api';
 
 	type Tab = 'photos' | 'edit' | 'looks' | 'retouch' | 'styles' | 'connect';
-	// The editing flow, in order. Styles and Lightroom are one-time setup.
+	// The editing flow, in order. Styles and the app connection are one-time setup.
 	const STEPS: Tab[] = ['photos', 'looks', 'retouch', 'edit'];
 	const STEP_LABELS: Record<string, string> = { photos: 'Photos', looks: 'Look', retouch: 'Retouch', edit: 'Review & send' };
 
@@ -24,7 +24,8 @@
 		catalog: null,
 		selected: [],
 		seconds_ago: null,
-		plugin_installed: false
+		plugin_installed: false,
+		host: 'lightroom'
 	});
 
 	let shortcut = $state<ShortcutResult | null>(null);
@@ -99,10 +100,14 @@
 			<button class:active={tab === 'connect'} onclick={() => go('connect')}>
 				<span class="conn">
 					<span class="dot" class:on={lr.connected} class:warn={!lr.connected && lr.plugin_installed}></span>
-					Lightroom
+					{appName(lr)}
 				</span>
 				<small>
-					{lr.connected ? 'Connected' : lr.plugin_installed ? 'Closed' : 'Plugin not installed'}
+					{#if lr.host === 'lightcraft'}
+						{lr.connected ? 'Connected' : 'App not running'}
+					{:else}
+						{lr.connected ? 'Connected' : lr.plugin_installed ? 'Closed' : 'Plugin not installed'}
+					{/if}
 				</small>
 			</button>
 		</div>
@@ -136,7 +141,7 @@
 		{:else if tab === 'styles'}
 			<StylesTab {config} {styles} {save} {refresh} />
 		{:else if tab === 'connect'}
-			<ConnectTab {lr} />
+			<ConnectTab {lr} {config} {save} />
 		{/if}
 	</main>
 </div>
