@@ -45,6 +45,29 @@ pub fn open(path: &Path) -> Result<Connection> {
 
 /// Photos of a Lightroom catalog (`.lrcat`) or, given a folder, of a
 /// LightCraft library.
+/// Lightroom's `pick` column as 1 (pick), 0 (unflagged) or -1 (rejected).
+/// Not `f64::signum`, which is 1.0 for 0.0 and so made every unflagged photo a pick.
+pub fn flag(pick: f64) -> i8 {
+    if pick > 0.0 {
+        1
+    } else if pick < 0.0 {
+        -1
+    } else {
+        0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn unflagged_is_not_a_pick() {
+        assert_eq!(super::flag(1.0), 1);
+        assert_eq!(super::flag(0.0), 0);
+        assert_eq!(super::flag(-0.0), 0);
+        assert_eq!(super::flag(-1.0), -1);
+    }
+}
+
 pub fn photos(catalog: &Path) -> Result<Vec<CatalogPhoto>> {
     if catalog.is_dir() {
         return crate::lightcraft::catalog_photos(&crate::engine::load_config().lightcraft, Some(catalog));

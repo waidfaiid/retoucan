@@ -359,6 +359,8 @@ pub fn catalog_photos(cfg: &LightCraftConfig, library: Option<&Path>) -> Result<
     let mut conn = connect(cfg, library)?;
     let photos = list(&mut conn)?;
     let root = library.map(Path::to_path_buf);
+    let dirs: Vec<PathBuf> = photos.iter().filter_map(|p| p.path.as_ref()?.parent().map(Path::to_path_buf)).collect();
+    let base = folder_base(&dirs, root.as_deref());
     let mut out = Vec::with_capacity(photos.len());
     for p in photos {
         let Some(path) = p.path.clone() else { continue };
@@ -367,14 +369,7 @@ pub fn catalog_photos(cfg: &LightCraftConfig, library: Option<&Path>) -> Result<
         } else {
             Value::Null
         };
-        let folder = path
-            .parent()
-            .map(|d| match &root {
-                Some(r) => d.strip_prefix(r).unwrap_or(d).to_string_lossy().into_owned(),
-                None => d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-            })
-            .map(|f| if f.is_empty() { f } else { format!("{f}/") })
-            .unwrap_or_default();
+        let folder = path.parent().map(|d| short_folder(d, root.as_deref(), base.as_deref())).unwrap_or_default();
         out.push(CatalogPhoto {
             id: p.id as i64,
             exists: path.exists(),
@@ -389,6 +384,40 @@ pub fn catalog_photos(cfg: &LightCraftConfig, library: Option<&Path>) -> Result<
         });
     }
     Ok(out)
+}
+
+/// Photos are usually added in place, outside the library folder. To show
+/// "Ceremony/" rather than a full path, folders are named relative to the
+/// common ancestor of the photos' folders (or, when they all share one
+/// folder, relative to its parent so its own name stays).
+fn folder_base(dirs: &[PathBuf], root: Option<&Path>) -> Option<PathBuf> {
+    let outside: Vec<&PathBuf> = dirs.iter().filter(|d| root.is_none_or(|r| !d.starts_with(r))).collect();
+    let mut common = (*outside.first()?).clone();
+    for d in &outside {
+        while !d.starts_with(&common) {
+            if !common.pop() {
+                return None;
+            }
+        }
+    }
+    // A folder that is the ancestor itself would come out nameless.
+    if outside.iter().any(|d| **d == common) {
+        common.pop();
+    }
+    Some(common)
+}
+
+/// A photo folder as the Photos screen shows it: relative, with a trailing slash.
+fn short_folder(dir: &Path, root: Option<&Path>, base: Option<&Path>) -> String {
+    let rel = root
+        .and_then(|r| dir.strip_prefix(r).ok())
+        .or_else(|| base.and_then(|b| dir.strip_prefix(b).ok()))
+        .filter(|r| !r.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .or_else(|| dir.file_name().map(PathBuf::from))
+        .unwrap_or_else(|| dir.to_path_buf());
+    let f = rel.to_string_lossy().replace('\\', "/");
+    if f.is_empty() { f } else { format!("{f}/") }
 }
 
 // ---------------------------------------------------------------------------
@@ -574,6 +603,18 @@ fn retouch_mask(id: &str) -> Option<(&'static str, Option<&'static str>)> {
     })
 }
 
+/// Retouches LightCraft finds with its SAM 3 model (described masks).
+pub fn needs_sam3(id: &str) -> bool {
+    matches!(retouch_mask(id), Some(("prompt", _)))
+}
+
+/// Is LightCraft's SAM 3 model installed, so described masks work?
+pub fn face_masks_ready(conn: &mut Conn) -> bool {
+    conn.exec("segment.model.status", json!({}))
+        .map(|s| s.get("available").and_then(Value::as_bool) != Some(false) && s.get("installed").and_then(Value::as_bool) == Some(true))
+        .unwrap_or(false)
+}
+
 /// A retouch's local values (Lightroom fractions) → LightCraft `adjust`.
 pub fn local_values(locals: &BTreeMap<String, f64>) -> Map<String, Value> {
     let mut out = Map::new();
@@ -594,6 +635,8 @@ pub struct LcState {
     pub library: Option<String>,
     pub selected: Vec<String>,
     pub cli: Option<String>,
+    /// Whether the running app has the SAM 3 model for skin, teeth and eyes.
+    pub face_masks: Option<bool>,
 }
 
 /// Is the app up, which library is open, what's selected (as file paths).
@@ -615,7 +658,8 @@ pub fn state(cfg: &LightCraftConfig) -> LcState {
             selected.push(p.to_string_lossy().into_owned());
         }
     }
-    LcState { running: true, library, selected, cli }
+    let face_masks = Some(face_masks_ready(&mut c));
+    LcState { running: true, library, selected, cli, face_masks }
 }
 
 // ---------------------------------------------------------------------------
@@ -784,6 +828,15 @@ pub fn apply(cfg: &LightCraftConfig, job: &Job, report: Report) -> Result<JobRes
         None => None,
     };
 
+    // Skin, teeth and eyes need LightCraft's optional SAM 3 model. Without
+    // it, skip them up front with one note instead of failing on every photo.
+    let mut retouch = job.retouch.clone();
+    if retouch.iter().any(|r| needs_sam3(&r.id)) && !face_masks_ready(&mut conn) {
+        let skipped: Vec<String> = retouch.iter().filter(|r| needs_sam3(&r.id)).map(|r| r.label.clone()).collect();
+        retouch.retain(|r| !needs_sam3(&r.id));
+        notes.push(format!("Skipped {}: they need LightCraft's optional SAM 3 model (Masking ▸ Object offers the download).", skipped.join(", ")));
+    }
+
     let total = job.photos.len();
     let (mut applied, mut skipped) = (0, 0);
     let mut edited = Vec::new();
@@ -821,7 +874,7 @@ pub fn apply(cfg: &LightCraftConfig, job: &Job, report: Report) -> Result<JobRes
             // amount) on top of the look, as in Lightroom.
             conn.exec("develop.merge", json!({"settings": to_lightcraft(&item.settings), "label": "Retoucan"}))?;
             let mut pending = false;
-            for r in &job.retouch {
+            for r in &retouch {
                 let Some((kind, prompt)) = retouch_mask(&r.id) else { continue };
                 let mut p = json!({"kind": kind, "name": format!("Retoucan {}", r.label)});
                 if let Some(t) = prompt {
@@ -861,7 +914,7 @@ pub fn apply(cfg: &LightCraftConfig, job: &Job, report: Report) -> Result<JobRes
     // give them their effect, and drop the ones that found nothing.
     if edited.iter().any(|(_, p)| *p) {
         let waiting: Vec<u64> = edited.iter().filter(|(_, p)| *p).map(|(id, _)| *id).collect();
-        let (removed, unfinished) = finish_masks(&mut conn, &waiting, &job.retouch, report);
+        let (removed, unfinished) = finish_masks(&mut conn, &waiting, &retouch, report);
         attention.extend(unfinished);
         if removed > 0 {
             notes.push(format!("Removed {removed} masks that had nothing to find (like skin with no people)."));
@@ -1176,4 +1229,33 @@ mod tests {
         assert_eq!(find_album(&v, "Retoucan test batch"), Some(7));
         assert_eq!(find_album(&v, "Trips"), None);
     }
+
+    #[test]
+    fn folders_are_short() {
+        use std::path::{Path, PathBuf};
+        let shoot = PathBuf::from("/photos/2026/wedding");
+        let dirs = vec![shoot.join("Ceremony"), shoot.join("Reception"), shoot.join("Reception")];
+        let base = super::folder_base(&dirs, Some(Path::new("/lib"))).unwrap();
+        assert_eq!(super::short_folder(&dirs[0], Some(Path::new("/lib")), Some(&base)), "Ceremony/");
+        assert_eq!(super::short_folder(&dirs[1], None, Some(&base)), "Reception/");
+        // one folder keeps its own name
+        let one = vec![shoot.clone(), shoot.clone()];
+        let base = super::folder_base(&one, None).unwrap();
+        assert_eq!(super::short_folder(&shoot, None, Some(&base)), "wedding/");
+        // a folder that contains another one stays named too
+        let nested = vec![shoot.clone(), shoot.join("Extra")];
+        let base = super::folder_base(&nested, None).unwrap();
+        assert_eq!(super::short_folder(&shoot, None, Some(&base)), "wedding/");
+        assert_eq!(super::short_folder(&shoot.join("Extra"), None, Some(&base)), "wedding/Extra/");
+        // photos copied into the library stay relative to it
+        let lib = Path::new("/lib");
+        assert_eq!(super::short_folder(&lib.join("Originals/2026"), Some(lib), None), "Originals/2026/");
+    }
+
+    #[test]
+    fn face_retouches_need_sam3() {
+        assert!(super::needs_sam3("skin") && super::needs_sam3("teeth") && super::needs_sam3("eyes"));
+        assert!(!super::needs_sam3("subject") && !super::needs_sam3("sky") && !super::needs_sam3("background"));
+    }
+
 }

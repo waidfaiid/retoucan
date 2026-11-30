@@ -238,7 +238,7 @@ pub async fn catalog_photos(catalog: Option<String>) -> Res<CatalogPhotos> {
                 name: p.path.file_name().map(|n| n.to_string_lossy().into()).unwrap_or_default(),
                 path: p.path.to_string_lossy().into(),
                 folder: p.folder,
-                pick: p.pick.signum() as i8,
+                pick: catalog::flag(p.pick),
                 rating: p.rating.unwrap_or(0.0).clamp(0.0, 5.0) as u8,
                 label: p.label,
                 capture_time: p.capture_time,
