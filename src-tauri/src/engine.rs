@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::{catalog, features, presets, raw, style};
+use crate::{catalog, features, lightcraft, presets, raw, style};
 
 pub const APP_ID: &str = "com.joemalott.retoucan";
 
@@ -50,16 +50,37 @@ pub struct LookChoice {
     pub amount: f64,
 }
 
+/// The app Retoucan edits in.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Host {
+    #[default]
+    Lightroom,
+    LightCraft,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
     pub style: Option<String>,
     pub look: Option<LookChoice>,
     pub retouch: Vec<String>,
+    /// Lightroom Classic (through the plugin) or LightCraft (through its
+    /// control channel or lightcraft-cli).
+    #[serde(default)]
+    pub host: Host,
+    #[serde(default)]
+    pub lightcraft: lightcraft::LightCraftConfig,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { style: None, look: None, retouch: vec!["subject".into(), "background".into(), "skin".into(), "teeth".into()] }
+        Self {
+            style: None,
+            look: None,
+            retouch: vec!["subject".into(), "background".into(), "skin".into(), "teeth".into()],
+            host: Host::default(),
+            lightcraft: Default::default(),
+        }
     }
 }
 
@@ -214,8 +235,37 @@ pub struct LookSummary {
     pub builtin: bool,
 }
 
+/// Retoucan's own starter looks, kept in its data folder for LightCraft
+/// (Lightroom gets them in its presets folder from `install_plugin`).
+fn starter_looks() -> Vec<presets::PresetInfo> {
+    let dir = app_dir().join("Retoucan Looks");
+    if std::fs::create_dir_all(&dir).is_err() {
+        return vec![];
+    }
+    STARTER_LOOKS
+        .iter()
+        .filter_map(|(name, body)| {
+            let p = dir.join(name);
+            if std::fs::read_to_string(&p).ok().as_deref() != Some(*body) {
+                std::fs::write(&p, body).ok()?;
+            }
+            presets::read(&p).ok()
+        })
+        .collect()
+}
+
 pub fn list_looks() -> Vec<LookSummary> {
-    presets::list()
+    let mut all = presets::list();
+    if load_config().host == Host::LightCraft {
+        // Lightroom's presets (if it's installed too) plus the starter looks,
+        // which LightCraft users can't get from the Lightroom plugin.
+        for s in starter_looks() {
+            if !all.iter().any(|p| p.uuid == s.uuid) {
+                all.push(s);
+            }
+        }
+    }
+    all
         .into_iter()
         .filter(|p| p.group != "Retoucan")
         .map(|p| LookSummary {
@@ -280,7 +330,7 @@ pub fn resolve(opts: &EditOptions) -> Result<Resolved> {
         .clone()
         .or(cfg.style.clone())
         .or_else(|| list_styles().first().map(|s| s.id.clone()))
-        .ok_or_else(|| anyhow!("No style yet. Train one from an edited Lightroom catalog first."))?;
+        .ok_or_else(|| anyhow!("No style yet. Train one from an edited Lightroom catalog or LightCraft library first."))?;
     let model = load_style(&style_id)?;
     let look = match &opts.look {
         Some(l) => l.clone(),
@@ -331,6 +381,28 @@ pub struct JobStatus {
 /// second or two while Lightroom is open; otherwise they wait.
 pub fn queue_job(edits: &[PhotoEdit], r: &Resolved, collection: Option<&str>) -> Result<JobStatus> {
     let id = format!("{}", SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis());
+    let cfg = load_config();
+    if cfg.host == Host::LightCraft {
+        let look = r.look.as_ref().map(|l| lightcraft::JobLook {
+            name: l.name.clone(),
+            group: presets::read(&l.path).map(|p| p.group).unwrap_or_default(),
+            path: l.path.clone(),
+            amount: l.amount,
+        });
+        let job = lightcraft::Job {
+            id: id.clone(),
+            look,
+            retouch: lightcraft::build_retouch(&r.retouch, &r.model.retouch),
+            photos: edits
+                .iter()
+                .filter(|e| e.error.is_none())
+                .map(|e| lightcraft::JobPhoto { path: e.path.clone(), settings: e.settings.clone() })
+                .collect(),
+            collection: collection.map(String::from),
+        };
+        let lc = cfg.lightcraft.clone();
+        return run_in_background(id, move |report| lightcraft::apply(&lc, &job, report));
+    }
     let mut lua = String::from("return {\n  version = 1,\n");
     lua += &format!("  id = {},\n", lua_str(&id));
     if let Some(look) = &r.look {
@@ -415,6 +487,11 @@ pub fn queue_action(action: &str, paths: &[PathBuf]) -> Result<JobStatus> {
         bail!("unknown action {action}");
     }
     let id = format!("{}", SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis());
+    let cfg = load_config();
+    if cfg.host == Host::LightCraft {
+        let (lc, action, paths) = (cfg.lightcraft.clone(), action.to_string(), paths.to_vec());
+        return run_in_background(id, move |report| lightcraft::action(&lc, &action, &paths, report));
+    }
     let mut lua = format!("return {{\n  version = 1,\n  id = {},\n  action = {},\n  photos = {{\n", lua_str(&id), lua_str(action));
     for p in paths {
         lua += &format!("    {},\n", lua_str(&p.to_string_lossy()));
@@ -422,6 +499,53 @@ pub fn queue_action(action: &str, paths: &[PathBuf]) -> Result<JobStatus> {
     lua += "  },\n}\n";
     write_job(&id, &lua)?;
     Ok(JobStatus { id, state: "waiting".into(), ..Default::default() })
+}
+
+/// Run a LightCraft job on its own thread, reporting through the same
+/// progress and done files the Lightroom plugin writes, so `job_status`
+/// (and the UI polling it) works the same for both apps.
+fn run_in_background(
+    id: String,
+    work: impl FnOnce(lightcraft::Report) -> Result<lightcraft::JobResult> + Send + 'static,
+) -> Result<JobStatus> {
+    let jobs = bridge_dir().join("jobs");
+    let progress = bridge_dir().join("progress");
+    let done = bridge_dir().join("done");
+    for d in [&jobs, &progress, &done] {
+        std::fs::create_dir_all(d)?;
+    }
+    let running = jobs.join(format!("{id}.running"));
+    std::fs::write(&running, "lightcraft")?;
+    let job_id = id.clone();
+    let handle = std::thread::spawn(move || {
+        let progress_file = progress.join(format!("{job_id}.json"));
+        let report = |stage: &str, n: usize, total: usize| {
+            let _ = std::fs::write(&progress_file, serde_json::json!({"stage": stage, "done": n, "total": total}).to_string());
+        };
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&report)))
+            .unwrap_or_else(|_| Err(anyhow!("Retoucan crashed while editing in LightCraft")));
+        let v = match result {
+            Ok(r) => serde_json::json!({"applied": r.applied, "skipped": r.skipped, "message": r.message}),
+            Err(e) => serde_json::json!({"applied": 0, "skipped": 0, "message": format!("Error: {e}")}),
+        };
+        let tmp = done.join(format!("{job_id}.tmp"));
+        let _ = std::fs::write(&tmp, v.to_string()).and_then(|_| std::fs::rename(&tmp, done.join(format!("{job_id}.json"))));
+        let _ = std::fs::remove_file(&progress_file);
+        let _ = std::fs::remove_file(&running);
+    });
+    BACKGROUND.lock().map(|mut v| v.push(handle)).ok();
+    Ok(JobStatus { id, state: "waiting".into(), ..Default::default() })
+}
+
+static BACKGROUND: std::sync::Mutex<Vec<std::thread::JoinHandle<()>>> = std::sync::Mutex::new(Vec::new());
+
+/// Wait for jobs this process runs itself (LightCraft); the command line
+/// calls this before exiting so its edits aren't cut short.
+pub fn wait_for_background_jobs() {
+    let handles: Vec<_> = BACKGROUND.lock().map(|mut v| std::mem::take(&mut *v)).unwrap_or_default();
+    for h in handles {
+        let _ = h.join();
+    }
 }
 
 fn write_job(id: &str, lua: &str) -> Result<()> {
@@ -440,15 +564,37 @@ fn write_job(id: &str, lua: &str) -> Result<()> {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct LightroomState {
     pub connected: bool,
+    /// The Lightroom catalog, or the LightCraft library folder.
     pub catalog: Option<String>,
     pub selected: Vec<String>,
     pub seconds_ago: Option<u64>,
+    /// Lightroom: the plugin is installed. LightCraft: lightcraft-cli was
+    /// found (the app itself needs nothing installed).
     pub plugin_installed: bool,
+    /// Which app this describes.
+    #[serde(default)]
+    pub host: Host,
+    /// LightCraft: where lightcraft-cli is.
+    #[serde(default)]
+    pub cli: Option<String>,
 }
 
 /// What the plugin last reported. It refreshes every couple of seconds while
 /// Lightroom is open, so a stale heartbeat means Lightroom is closed.
 pub fn lightroom_state() -> LightroomState {
+    let cfg = load_config();
+    if cfg.host == Host::LightCraft {
+        let st = lightcraft::state(&cfg.lightcraft);
+        return LightroomState {
+            connected: st.running,
+            catalog: st.library,
+            selected: st.selected,
+            seconds_ago: st.running.then_some(0),
+            plugin_installed: st.cli.is_some(),
+            host: Host::LightCraft,
+            cli: st.cli,
+        };
+    }
     let installed = lightroom_modules_dir().map(|d| d.join("Retoucan.lrplugin/Info.lua").exists()).unwrap_or(false);
     let p = bridge_dir().join("state.json");
     let Some(v) = std::fs::read(&p).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else {
@@ -466,6 +612,7 @@ pub fn lightroom_state() -> LightroomState {
             .unwrap_or_default(),
         seconds_ago: ago,
         plugin_installed: installed,
+        ..Default::default()
     }
 }
 
@@ -491,6 +638,26 @@ fn lightroom_running() -> bool {
 /// Everything needed to tell why an edit didn't reach Lightroom, for
 /// `retoucan doctor` and bug reports.
 pub fn doctor() -> Value {
+    let cfg = load_config();
+    if cfg.host == Host::LightCraft {
+        let st = lightcraft::state(&cfg.lightcraft);
+        let headless = st.cli.as_ref().map(|c| {
+            lightcraft::Conn::headless(std::path::Path::new(c), cfg.lightcraft.library.as_deref().map(std::path::Path::new))
+                .and_then(|mut conn| conn.exec("library.info", serde_json::json!({})))
+                .map_err(|e| e.to_string())
+        });
+        return serde_json::json!({
+            "host": "lightcraft",
+            "app_running": st.running,
+            "control_port": cfg.lightcraft.port,
+            "library": st.library,
+            "selected": st.selected.len(),
+            "lightcraft_cli": st.cli,
+            "headless_check": headless.map(|r| match r { Ok(v) => v, Err(e) => Value::String(e) }),
+            "hint": if st.running { "" } else { "Start LightCraft with --control <port> (or set LIGHTCRAFT_CONTROL_PORT) to edit in the open window." },
+            "config": cfg,
+        });
+    }
     let lr = lightroom_state();
     let plugin_dir = lightroom_modules_dir().map(|d| d.join("Retoucan.lrplugin"));
     let outdated: Vec<&str> = match &plugin_dir {

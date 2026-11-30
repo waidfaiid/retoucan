@@ -20,6 +20,14 @@
 	let unlisten: UnlistenFn | null = null;
 	onDestroy(() => unlisten?.());
 
+	async function chooseLibrary() {
+		const dir = await open({ title: 'Choose an edited LightCraft library', directory: true });
+		if (typeof dir === 'string') {
+			catalog = dir;
+			if (!name) name = fileName(dir).replace(/[-_]+/g, ' ');
+		}
+	}
+
 	async function choose() {
 		const file = await open({
 			title: 'Choose an edited Lightroom catalog',
@@ -81,7 +89,8 @@
 		<h2>Styles</h2>
 		<p class="muted">
 			A style is what Retoucan learns from photos you've already edited: how you set exposure, white balance and tone for
-			different kinds of light. Point it at any edited Lightroom catalog. It only reads; nothing in the catalog changes.
+			different kinds of light. Point it at any edited Lightroom catalog or LightCraft library. It only reads; nothing in it
+			changes.
 		</p>
 	</header>
 
@@ -89,8 +98,9 @@
 		<h3>Learn a new style</h3>
 		<div class="form">
 			<button class="btn" onclick={choose} disabled={training}>
-				{catalog ? fileName(catalog) : 'Choose catalog…'}
+				{catalog ? fileName(catalog) : 'Lightroom catalog…'}
 			</button>
+			<button class="btn" onclick={chooseLibrary} disabled={training}>LightCraft library…</button>
 			<input type="text" placeholder="Name, e.g. Weddings" bind:value={name} disabled={training} />
 			<button class="btn primary" onclick={train} disabled={!catalog || !name.trim() || training}>
 				{training ? 'Learning…' : 'Learn style'}
