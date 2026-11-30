@@ -577,6 +577,10 @@ pub struct LightroomState {
     /// LightCraft: where lightcraft-cli is.
     #[serde(default)]
     pub cli: Option<String>,
+    /// LightCraft: whether its SAM 3 model is installed (skin, teeth and eyes
+    /// retouches need it). `None` when unknown or for Lightroom.
+    #[serde(default)]
+    pub face_masks: Option<bool>,
 }
 
 /// What the plugin last reported. It refreshes every couple of seconds while
@@ -593,6 +597,7 @@ pub fn lightroom_state() -> LightroomState {
             plugin_installed: st.cli.is_some(),
             host: Host::LightCraft,
             cli: st.cli,
+            face_masks: st.face_masks,
         };
     }
     let installed = lightroom_modules_dir().map(|d| d.join("Retoucan.lrplugin/Info.lua").exists()).unwrap_or(false);

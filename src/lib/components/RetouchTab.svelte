@@ -1,8 +1,12 @@
 <script lang="ts">
-	import type { Config, StyleSummary } from '$lib/api';
+	import { retouchBlocked, type Config, type LightroomState, type StyleSummary } from '$lib/api';
 
-	let { config, styles, save }: { config: Config; styles: StyleSummary[]; save: (c: Config) => Promise<void> } =
-		$props();
+	let {
+		config,
+		styles,
+		lr,
+		save
+	}: { config: Config; styles: StyleSummary[]; lr: LightroomState; save: (c: Config) => Promise<void> } = $props();
 
 	const OPTIONS = [
 		{ id: 'subject', label: 'Brighten subject', text: 'Lifts the people in the frame a little so they stand out.' },
@@ -39,13 +43,16 @@
 		{#each OPTIONS as o}
 			{@const on = config.retouch.includes(o.id)}
 			{@const learned = style?.retouch_learned.includes(o.id)}
-			<button class="card opt" class:on onclick={() => toggle(o.id)}>
+			{@const blocked = retouchBlocked(lr, o.id)}
+			<button class="card opt" class:on class:blocked onclick={() => toggle(o.id)}>
 				<div class="top">
 					<h3>{o.label}</h3>
 					<span class="switch" class:on></span>
 				</div>
 				<p class="muted">{o.text}</p>
-				{#if learned}
+				{#if blocked}
+					<span class="pill needs">Needs LightCraft's SAM 3 model (Masking ▸ Object offers the download). Skipped until then.</span>
+				{:else if learned}
 					<span class="pill learned">Uses the amounts from “{style.name}”</span>
 				{/if}
 			</button>
@@ -115,6 +122,15 @@
 	}
 	.switch.on::after {
 		transform: translateX(16px);
+	}
+	.blocked {
+		opacity: 0.6;
+	}
+	.needs {
+		align-self: flex-start;
+		color: var(--muted, #a1a1a1);
+		white-space: normal;
+		text-align: left;
 	}
 	.learned {
 		align-self: flex-start;

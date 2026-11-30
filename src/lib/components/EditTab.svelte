@@ -10,6 +10,7 @@
 		type JobStatus,
 		type ShortcutResult,
 		type LightroomState,
+		retouchBlocked,
 		type StyleSummary
 	} from '$lib/api';
 
@@ -236,7 +237,13 @@
 			<button class="row" onclick={() => go('retouch')}>
 				<span class="label">Retouch</span>
 				<span class="value">
-					{config.retouch.length ? config.retouch.map((r) => RETOUCH_LABELS[r] ?? r).join(', ') : 'None'}
+					{config.retouch.filter((r) => !retouchBlocked(lr, r)).map((r) => RETOUCH_LABELS[r] ?? r).join(', ') || 'None'}
+					{#if config.retouch.some((r) => retouchBlocked(lr, r))}
+						<small class="skipped">
+							Skipped, needs LightCraft's SAM 3 model:
+							{config.retouch.filter((r) => retouchBlocked(lr, r)).map((r) => RETOUCH_LABELS[r] ?? r).join(', ')}
+						</small>
+					{/if}
 				</span>
 				<span class="edit">Change</span>
 			</button>
@@ -426,6 +433,13 @@
 	.value {
 		grid-area: value;
 		font-weight: 550;
+	}
+	.skipped {
+		display: block;
+		margin-top: 2px;
+		font-weight: 400;
+		font-size: 12px;
+		color: var(--muted);
 	}
 	.edit {
 		grid-area: edit;

@@ -40,7 +40,17 @@ export type LightroomState = {
 	host?: Host;
 	/** LightCraft: where lightcraft-cli is. */
 	cli?: string | null;
+	/** LightCraft: whether its SAM 3 model (for skin, teeth and eyes) is installed. */
+	face_masks?: boolean | null;
 };
+
+/** Retouches LightCraft finds with its optional SAM 3 model. */
+export const FACE_RETOUCH = ['skin', 'teeth', 'eyes'];
+
+/** This retouch can't run: LightCraft is missing the SAM 3 model it needs. */
+export function retouchBlocked(lr: { host?: Host; face_masks?: boolean | null }, id: string) {
+	return lr.host === 'lightcraft' && lr.face_masks === false && FACE_RETOUCH.includes(id);
+}
 
 /** The editing app's name, for messages. */
 export function appName(lr: { host?: Host }) {

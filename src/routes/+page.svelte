@@ -8,7 +8,7 @@
 	import StylesTab from '$lib/components/StylesTab.svelte';
 	import ConnectTab from '$lib/components/ConnectTab.svelte';
 	import { listen } from '@tauri-apps/api/event';
-	import { api, appName, type Config, type LightroomState, type ShortcutResult, type StyleSummary } from '$lib/api';
+	import { api, appName, retouchBlocked, type Config, type LightroomState, type ShortcutResult, type StyleSummary } from '$lib/api';
 
 	type Tab = 'photos' | 'edit' | 'looks' | 'retouch' | 'styles' | 'connect';
 	// The editing flow, in order. Styles and the app connection are one-time setup.
@@ -31,10 +31,11 @@
 	let shortcut = $state<ShortcutResult | null>(null);
 
 	let styleName = $derived((styles.find((s) => s.id === config.style) ?? styles[0])?.name ?? 'None yet');
+	let activeRetouch = $derived(config.retouch.filter((r) => !retouchBlocked(lr, r)));
 	let summaries = $derived<Record<string, string>>({
 		photos: chosen.length ? `${chosen.length} photos` : 'Choose from your cull',
 		looks: config.look ? `${config.look.name.trim()} · ${Math.round(config.look.amount * 100)}%` : 'No look',
-		retouch: config.retouch.length ? `${config.retouch.length} retouch${config.retouch.length === 1 ? '' : 'es'}` : 'None',
+		retouch: activeRetouch.length ? `${activeRetouch.length} retouch${activeRetouch.length === 1 ? '' : 'es'}` : 'None',
 		edit: 'Try, edit, undo'
 	});
 	let stepIndex = $derived(STEPS.indexOf(tab));
@@ -128,7 +129,7 @@
 					{#if tab === 'looks'}
 						<LooksTab {config} {save} {chosen} {lr} />
 					{:else}
-						<RetouchTab {config} {styles} {save} />
+						<RetouchTab {config} {styles} {lr} {save} />
 					{/if}
 				</div>
 				<div class="stepnav">
