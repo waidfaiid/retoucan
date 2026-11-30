@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { SvelteSet } from 'svelte/reactivity';
-	import { api, fileName, type CatalogPhoto, type LightroomState } from '$lib/api';
+	import { api, appName, fileName, type CatalogPhoto, type LightroomState } from '$lib/api';
 
 	type Tab = 'photos' | 'edit' | 'looks' | 'retouch' | 'styles' | 'connect';
 	let {
@@ -116,10 +116,10 @@
 			<h2>Choose photos</h2>
 			<p class="muted">
 				{#if catalog}
-					{fileName(catalog)} · {photos.length} photos. Cull in Lightroom with flags, stars or color labels, then pick which
+					{fileName(catalog)} · {photos.length} photos. Cull in {appName(lr)} with flags, stars or color labels, then pick which
 					ones Retoucan edits.
 				{:else}
-					Open your catalog in Lightroom Classic. Retoucan reads your flags, stars and color labels from it.
+					{lr.host === 'lightcraft' ? 'Open your library in LightCraft (started with --control).' : 'Open your catalog in Lightroom Classic.'} Retoucan reads your flags, stars and color labels from it.
 				{/if}
 			</p>
 		</div>

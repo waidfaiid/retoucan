@@ -3,6 +3,7 @@ pub mod cli;
 pub mod commands;
 pub mod engine;
 pub mod features;
+pub mod lightcraft;
 pub mod lrlua;
 pub mod mcp;
 pub mod presets;

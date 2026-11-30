@@ -1,4 +1,5 @@
-//! Read-only access to a Lightroom Classic catalog (.lrcat, SQLite).
+//! Read-only access to a Lightroom Classic catalog (.lrcat, SQLite), or to a
+//! LightCraft library through `lightcraft`.
 
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OpenFlags};
@@ -42,7 +43,12 @@ pub fn open(path: &Path) -> Result<Connection> {
     }
 }
 
+/// Photos of a Lightroom catalog (`.lrcat`) or, given a folder, of a
+/// LightCraft library.
 pub fn photos(catalog: &Path) -> Result<Vec<CatalogPhoto>> {
+    if catalog.is_dir() {
+        return crate::lightcraft::catalog_photos(&crate::engine::load_config().lightcraft, Some(catalog));
+    }
     let conn = open(catalog)?;
     let catalog_dir = catalog.parent().unwrap_or(Path::new("."));
     let mut stmt = conn.prepare(

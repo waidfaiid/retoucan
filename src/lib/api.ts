@@ -1,7 +1,16 @@
 import { invoke } from '@tauri-apps/api/core';
 
 export type LookChoice = { uuid: string; name: string; path: string; amount: number };
-export type Config = { style: string | null; look: LookChoice | null; retouch: string[] };
+export type Host = 'lightroom' | 'lightcraft';
+export type LightCraftConfig = { port: number; cli: string | null; library: string | null };
+export type Config = {
+	style: string | null;
+	look: LookChoice | null;
+	retouch: string[];
+	/** The app Retoucan edits in. */
+	host?: Host;
+	lightcraft?: LightCraftConfig;
+};
 export type StyleSummary = {
 	id: string;
 	name: string;
@@ -26,8 +35,17 @@ export type LightroomState = {
 	catalog: string | null;
 	selected: string[];
 	seconds_ago: number | null;
+	/** Lightroom: the plugin is installed. LightCraft: lightcraft-cli was found. */
 	plugin_installed: boolean;
+	host?: Host;
+	/** LightCraft: where lightcraft-cli is. */
+	cli?: string | null;
 };
+
+/** The editing app's name, for messages. */
+export function appName(lr: { host?: Host }) {
+	return lr.host === 'lightcraft' ? 'LightCraft' : 'Lightroom';
+}
 export type JobStatus = {
 	id: string;
 	state: 'waiting' | 'done' | 'missing';

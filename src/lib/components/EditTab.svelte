@@ -3,6 +3,7 @@
 	import SampleView from './SampleView.svelte';
 	import {
 		api,
+		appName,
 		fileName,
 		spread,
 		type Config,
@@ -40,6 +41,9 @@
 		sky: 'Deepen sky'
 	};
 
+	let app = $derived(appName(lr));
+	let lightcraft = $derived(lr.host === 'lightcraft');
+	let place = $derived(lightcraft ? 'album' : 'collection');
 	let targets = $derived(chosen.length ? chosen : lr.selected);
 	let style = $derived(styles.find((s) => s.id === config.style) ?? styles[0]);
 	let lookParams = $state<Record<string, unknown> | null>(null);
@@ -58,8 +62,12 @@
 
 	let setup = $derived([
 		{ done: styles.length > 0, label: 'Learn your style from an edited catalog', tab: 'styles' as Tab },
-		{ done: lr.plugin_installed, label: 'Install the Lightroom plugin', tab: 'connect' as Tab },
-		{ done: lr.connected, label: 'Open Lightroom Classic', tab: 'connect' as Tab }
+		...(lightcraft
+			? [{ done: lr.connected, label: 'Start LightCraft with --control', tab: 'connect' as Tab }]
+			: [
+					{ done: lr.plugin_installed, label: 'Install the Lightroom plugin', tab: 'connect' as Tab },
+					{ done: lr.connected, label: 'Open Lightroom Classic', tab: 'connect' as Tab }
+				])
 	]);
 
 	// The flow: try the samples, then edit the rest, then keep or undo.
@@ -176,7 +184,7 @@
 	});
 
 	let plural = (n: number) => `${n} photo${n === 1 ? '' : 's'}`;
-	let blocked = $derived(!lr.connected ? 'Open Lightroom Classic to edit.' : !style ? 'Learn a style first.' : null);
+	let blocked = $derived(!lr.connected ? (lightcraft ? 'Start LightCraft (with --control) to edit.' : 'Open Lightroom Classic to edit.') : !style ? 'Learn a style first.' : null);
 </script>
 
 <div class="page">
@@ -184,7 +192,7 @@
 		<h2>Review &amp; send</h2>
 		<p class="muted">
 			Check the recipe and the preview, try it on a few photos, then edit the rest. Every change stays editable in
-			Lightroom, and you can undo it.
+			{app}, and you can undo it.
 		</p>
 	</header>
 
@@ -209,7 +217,7 @@
 				<span class="label">Photos</span>
 				<span class="value">
 					{targets.length ? plural(targets.length) : 'None chosen'}
-					{#if !chosen.length && targets.length}<span class="muted small"> · Lightroom selection</span>{/if}
+					{#if !chosen.length && targets.length}<span class="muted small"> · {app} selection</span>{/if}
 				</span>
 				<span class="edit">Change</span>
 			</button>
@@ -246,10 +254,10 @@
 								<span class="muted">{job.done} of {job.total}{eta != null ? ` · about ${eta} min left` : ''}</span>
 							</div>
 							<div class="bar"><div style:width="{((job.done ?? 0) / job.total) * 100}%"></div></div>
-							<div class="muted small">You can keep working in Lightroom while this runs.</div>
+							<div class="muted small">You can keep working in {app} while this runs.</div>
 						{:else}
 							<div class="muted">
-								{lr.connected ? 'Handing the photos to Lightroom…' : 'Queued. Lightroom applies it when you open it.'}
+								{lr.connected ? `Handing the photos to ${app}…` : `Queued. ${app} applies it when you open it.`}
 							</div>
 						{/if}
 					</div>
@@ -259,7 +267,7 @@
 					{#if targets.length > samples.length}
 						<button class="btn primary big" onclick={tryTest}>Try on {plural(samples.length)} first</button>
 						<p class="muted small center">
-							Edits the samples on the right and puts them in a “{TEST_COLLECTION}” collection in Lightroom, so you can
+							Edits the samples on the right and puts them in a “{TEST_COLLECTION}” {place} in {app}, so you can
 							check the real result before doing all {targets.length}.
 						</p>
 						<button class="link center" onclick={editAll}>Skip the test and edit all {targets.length}</button>
@@ -270,7 +278,7 @@
 					<div class="job ok">
 						<strong>{plural(tested.length)} edited.</strong>
 						<div class="muted small">
-							Lightroom is showing them in the “{TEST_COLLECTION}” collection. Happy with them? Edit the rest. Not quite?
+							{app} is showing them in the “{TEST_COLLECTION}” {place}. Happy with them? Edit the rest. Not quite?
 							Undo, adjust the look or retouching, and try again.
 						</div>
 					</div>
@@ -289,7 +297,7 @@
 					<button class="btn" onclick={checkMasks}>Check masks again</button>
 					<button class="btn" onclick={undoAll}>Undo all {edited.length}</button>
 				{:else if phase === 'finished'}
-					<div class="job ok"><strong>All set.</strong> The edits are yours to fine-tune in Lightroom.</div>
+					<div class="job ok"><strong>All set.</strong> The edits are yours to fine-tune in {app}.</div>
 				{/if}
 				{#if notice}<div class="job">{notice}</div>{/if}
 				{#if error}<div class="job err">{error}</div>{/if}
@@ -326,11 +334,11 @@
 				<p class="muted small cap">
 					{fileName(bigPath)}. Drag to compare. {samples.length > 1
 						? `${samples.length} samples spread across the set. `
-						: ''}Approximate; Lightroom renders the final result and the masks.
+						: ''}Approximate; {app} renders the final result and the masks.
 				</p>
 			{:else}
 				<div class="empty muted">
-					{lr.connected ? 'Choose photos to preview them here.' : 'A preview appears here when Lightroom is open.'}
+					{lr.connected ? 'Choose photos to preview them here.' : `A preview appears here when ${app} is open.`}
 				</div>
 			{/if}
 		</div>

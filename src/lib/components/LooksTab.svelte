@@ -141,7 +141,7 @@
 			{/if}
 			{#if picked?.has_table}
 				<p class="muted small">
-					This look includes a color table (LUT). The preview shows its sliders; Lightroom adds the color table.
+					This look includes a color table (LUT). The preview shows its sliders; {lr.host === 'lightcraft' ? 'LightCraft' : 'Lightroom'} adds the color table.
 				</p>
 			{/if}
 			<label class="slider">
@@ -182,7 +182,9 @@
 			{/if}
 			{#if !looks.length}
 				<p class="muted small pad">
-					No presets found. Install the Lightroom plugin (Connect tab) to add Retoucan's starter looks.
+					{lr.host === 'lightcraft'
+						? 'No presets found.'
+						: "No presets found. Install the Lightroom plugin (Connect tab) to add Retoucan's starter looks."}
 				</p>
 			{/if}
 		</div>
@@ -199,6 +201,12 @@
 				reopen this tab. A LUT (.cube file) has to be made into a Lightroom profile or preset first; Retoucan can't
 				read a bare .cube file.
 			</p>
+			{#if lr.host === 'lightcraft'}
+				<p>
+					With LightCraft, the look you pick is imported into LightCraft's presets the first time it's used (LightCraft
+					maps Lightroom's settings itself) and applied there at the strength you set.
+				</p>
+			{/if}
 			{#if folder}<p class="path">{folder}</p>{/if}
 		</details>
 	</section>

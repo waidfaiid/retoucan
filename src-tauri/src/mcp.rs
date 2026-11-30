@@ -27,6 +27,8 @@ pub fn serve() -> Result<()> {
         writeln!(stdout, "{reply}")?;
         stdout.flush()?;
     }
+    // The client hung up: let LightCraft edits still running finish.
+    engine::wait_for_background_jobs();
     Ok(())
 }
 
@@ -36,10 +38,11 @@ fn handle(method: &str, params: &Value) -> Result<Value> {
             "protocolVersion": params.get("protocolVersion").cloned().unwrap_or(json!("2025-06-18")),
             "capabilities": { "tools": {} },
             "serverInfo": { "name": "retoucan", "version": env!("CARGO_PKG_VERSION") },
-            "instructions": "Retoucan gives Lightroom Classic photos a first-pass edit in the photographer's own style. \
-Typical flow: `status` (is Lightroom connected, what's selected), then `edit_photos` with no paths to edit the current \
-Lightroom selection. Edits are applied inside Lightroom by the Retoucan plugin and stay fully editable there. \
-Use `list_looks` + `set_defaults` to change the look, and `train_style` to learn a style from an edited catalog."
+            "instructions": "Retoucan gives photos a first-pass edit in the photographer's own style, in Lightroom Classic or LightCraft. \
+Typical flow: `status` (which app, is it connected, what's selected), then `edit_photos` with no paths to edit the current \
+selection. Edits are applied inside the app (by the Retoucan plugin in Lightroom, over LightCraft's control channel) and stay \
+fully editable there. Use `set_defaults` with `host` to switch apps, `list_looks` + `set_defaults` to change the look, and \
+`train_style` to learn a style from an edited Lightroom catalog or LightCraft library."
         })),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({ "tools": tools() })),
@@ -58,33 +61,37 @@ Use `list_looks` + `set_defaults` to change the look, and `train_style` to learn
 fn tools() -> Value {
     let edit_props = json!({
         "paths": { "type": "array", "items": { "type": "string" },
-                   "description": "Photo file paths. Omit to use the photos currently selected in Lightroom." },
+                   "description": "Photo file paths. Omit to use the photos currently selected in Lightroom or LightCraft." },
         "style": { "type": "string", "description": "Style id (see list_styles). Omit for the default style." },
         "look_uuid": { "type": "string", "description": "Preset UUID from list_looks, or \"none\". Omit for the default look." },
         "look_amount": { "type": "number", "description": "Look strength 0-1 (default: the saved amount, or 1)." },
         "retouch": { "type": "array", "items": { "type": "string", "enum": ["subject", "background", "skin", "teeth", "eyes", "sky"] },
-                     "description": "AI-mask retouches to add. Omit for the defaults." }
+                     "description": "AI-mask retouches to add. Omit for the defaults." },
+        "collection": { "type": "string", "description": "Also gather the edited photos in this collection (Lightroom) or album (LightCraft) and show it, e.g. \"Retoucan test batch\"." }
     });
     json!([
-        { "name": "status", "description": "Lightroom connection, current selection, and Retoucan's default style, look and retouches.",
+        { "name": "status", "description": "Which app Retoucan edits in (Lightroom or LightCraft), its connection, the current selection, and Retoucan's default style, look and retouches.",
           "inputSchema": { "type": "object", "properties": {} } },
         { "name": "list_styles", "description": "Styles Retoucan has learned, with how accurately each predicts the photographer's sliders.",
           "inputSchema": { "type": "object", "properties": {} } },
-        { "name": "train_style", "description": "Learn a new style from an edited Lightroom Classic catalog (.lrcat). Read-only on the catalog; takes about a minute per 1,000 photos.",
+        { "name": "train_style", "description": "Learn a new style from an edited Lightroom Classic catalog (.lrcat) or LightCraft library folder. Read-only; takes about a minute per 1,000 photos.",
           "inputSchema": { "type": "object", "required": ["catalog_path", "name"], "properties": {
               "catalog_path": { "type": "string" }, "name": { "type": "string" } } } },
         { "name": "list_looks", "description": "Develop presets and Look presets installed in Lightroom that can be applied as a look.",
           "inputSchema": { "type": "object", "properties": { "search": { "type": "string", "description": "Filter by name or group" } } } },
-        { "name": "set_defaults", "description": "Change the default style, look, look strength, and retouches.",
+        { "name": "set_defaults", "description": "Change the app to edit in (host), the default style, look, look strength, and retouches.",
           "inputSchema": { "type": "object", "properties": {
+              "host": { "type": "string", "enum": ["lightroom", "lightcraft"] },
+              "lightcraft_port": { "type": "integer", "description": "LightCraft control port (default 7980)" },
+              "lightcraft_cli": { "type": "string", "description": "Path to lightcraft-cli, for headless use" },
               "style": { "type": "string" }, "look_uuid": { "type": "string", "description": "UUID or \"none\"" },
               "look_amount": { "type": "number" },
               "retouch": { "type": "array", "items": { "type": "string" } } } } },
         { "name": "predict", "description": "Show the slider values Retoucan would set for photos, without changing anything.",
           "inputSchema": { "type": "object", "properties": edit_props } },
-        { "name": "edit_photos", "description": "Edit photos in Lightroom: per-photo exposure/white balance/tone in the chosen style, plus the look and retouches. Applied by the Lightroom plugin within seconds; everything stays editable.",
+        { "name": "edit_photos", "description": "Edit photos in Lightroom or LightCraft: per-photo exposure/white balance/tone in the chosen style, plus the look and retouches. Everything stays editable.",
           "inputSchema": { "type": "object", "properties": edit_props } },
-        { "name": "job_status", "description": "Whether Lightroom has applied an edit job yet.",
+        { "name": "job_status", "description": "Whether the app has applied an edit job yet.",
           "inputSchema": { "type": "object", "required": ["id"], "properties": { "id": { "type": "string" } } } },
         { "name": "install_lightroom_plugin", "description": "Install or update the Retoucan Lightroom plugin and retouch presets. Lightroom must be restarted afterwards.",
           "inputSchema": { "type": "object", "properties": {} } }
@@ -119,7 +126,7 @@ fn edit_options(a: &Value) -> Result<EditOptions> {
         .get("retouch")
         .and_then(Value::as_array)
         .map(|v| v.iter().filter_map(|s| s.as_str().map(String::from)).collect());
-    Ok(EditOptions { style: opt_str(a, "style").map(String::from), look, retouch, collection: None })
+    Ok(EditOptions { style: opt_str(a, "style").map(String::from), look, retouch, collection: opt_str(a, "collection").map(String::from) })
 }
 
 fn target_paths(a: &Value) -> Result<Vec<PathBuf>> {
@@ -129,13 +136,16 @@ fn target_paths(a: &Value) -> Result<Vec<PathBuf>> {
         }
     }
     let lr = engine::lightroom_state();
+    let app = if lr.host == engine::Host::LightCraft { "LightCraft" } else { "Lightroom" };
     if !lr.connected {
-        return Err(anyhow!(
+        return Err(anyhow!(if lr.host == engine::Host::LightCraft {
+            "No paths given and LightCraft isn't connected. Start LightCraft with --control 7980, or pass paths."
+        } else {
             "No paths given and Lightroom isn't connected. Open Lightroom Classic (with the Retoucan plugin installed) or pass paths."
-        ));
+        }));
     }
     if lr.selected.is_empty() {
-        return Err(anyhow!("Nothing is selected in Lightroom."));
+        return Err(anyhow!("Nothing is selected in {app}."));
     }
     Ok(lr.selected.into_iter().map(PathBuf::from).collect())
 }
@@ -146,7 +156,9 @@ fn call(name: &str, a: &Value) -> Result<Value> {
             let lr = engine::lightroom_state();
             let cfg = engine::load_config();
             Ok(json!({
-                "lightroom": {
+                "host": cfg.host,
+                "lightcraft_cli": lr.cli,
+                "app": {
                     "plugin_installed": lr.plugin_installed,
                     "connected": lr.connected,
                     "catalog": lr.catalog,
@@ -174,6 +186,18 @@ fn call(name: &str, a: &Value) -> Result<Value> {
         }
         "set_defaults" => {
             let mut cfg = engine::load_config();
+            match opt_str(a, "host") {
+                Some("lightroom") => cfg.host = engine::Host::Lightroom,
+                Some("lightcraft") => cfg.host = engine::Host::LightCraft,
+                Some(h) => return Err(anyhow!("unknown host {h}: use lightroom or lightcraft")),
+                None => {}
+            }
+            if let Some(p) = a.get("lightcraft_port").and_then(Value::as_u64) {
+                cfg.lightcraft.port = p as u16;
+            }
+            if let Some(c) = opt_str(a, "lightcraft_cli") {
+                cfg.lightcraft.cli = Some(c.into());
+            }
             if let Some(s) = opt_str(a, "style") {
                 engine::load_style(s)?;
                 cfg.style = Some(s.into());
@@ -200,9 +224,11 @@ fn call(name: &str, a: &Value) -> Result<Value> {
         "edit_photos" => {
             let paths = target_paths(a)?;
             let (job, edits) = engine::edit(&paths, &edit_options(a)?)?;
-            // Give a connected Lightroom a moment, so the answer is usually final.
+            // Give a connected app a moment, so the answer is usually final.
             let mut status = job.clone();
-            if engine::lightroom_state().connected {
+            // Lightroom applies jobs only while it's open; LightCraft jobs run
+            // right here, connected or headless.
+            if engine::load_config().host == engine::Host::LightCraft || engine::lightroom_state().connected {
                 for _ in 0..40 {
                     std::thread::sleep(std::time::Duration::from_millis(500));
                     status = engine::job_status(&job.id);
@@ -213,7 +239,7 @@ fn call(name: &str, a: &Value) -> Result<Value> {
             }
             let failed: Vec<_> = edits.iter().filter(|e| e.error.is_some()).map(|e| json!({"path": e.path, "error": e.error})).collect();
             Ok(json!({ "job": status, "photos_sent": edits.len() - failed.len(), "unreadable": failed,
-                       "note": if status.state == "waiting" { "Queued. Lightroom applies it as soon as it's open with the Retoucan plugin." } else { "" } }))
+                       "note": if status.state == "waiting" { "Still running (or queued until the app is open). Check with job_status." } else { "" } }))
         }
         "job_status" => Ok(serde_json::to_value(engine::job_status(opt_str(a, "id").unwrap_or("")))?),
         "install_lightroom_plugin" => {
